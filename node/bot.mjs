@@ -13,6 +13,10 @@
 //   * Stop-loss: a position is closed in full if price falls STOP_LOSS_FRAC (default 4%)
 //     below its tracked entry reference, or TRAILING_STOP_FRAC (default 3%) below its
 //     tracked peak since entry. After a stop, the symbol cools down before any re-entry.
+//   * Volatility scaling: tranche size shrinks as recent realized volatility rises, and
+//     buys are skipped entirely in extreme per-minute volatility (gamma=10 hates variance).
+//   * Drawdown halt: if equity falls MAX_DRAWDOWN_FRAC (default 6%) below its observed
+//     peak, new buys stop for the rest of the run; exits and stops keep working.
 //   * Order pacing: a global minimum interval between any two orders, plus the per-symbol
 //     cooldown, keeps order flow sparse and deliberate (>=10 window fills is still easy
 //     over a seven-day window with laddered entries and exits).
@@ -43,6 +47,8 @@
 //   MIN_ORDER_INTERVAL_SEC           Min seconds between any two orders (default "120")
 //   STOP_LOSS_FRAC                   Hard stop below entry reference (default "0.04")
 //   TRAILING_STOP_FRAC               Trailing stop below peak since entry (default "0.03")
+//   MAX_DRAWDOWN_FRAC                Equity drawdown from peak that halts buys (default "0.06")
+//   VOL_SKIP                         Per-tick return stdev above which buys are skipped (default "0.003")
 //   DRY_RUN                          "1" (or pass --dry-run): log intended orders, place none.
 //                                    Without CT_API_KEY it simulates a flat account
 //                                    (DRY_RUN_EQUITY, default "10000").
@@ -169,6 +175,16 @@ function computeSignal(closes) {
   return 0;
 }
 
+/** Stdev of recent per-tick log returns; 0 until enough prices are gathered. */
+function computeVolatility(closes) {
+  const window = closes.slice(-13);
+  if (window.length < 6) return 0;
+  const rets = [];
+  for (let i = 1; i < window.length; i++) rets.push(Math.log(window[i] / window[i - 1]));
+  const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+  return Math.sqrt(rets.reduce((a, r) => a + (r - mean) ** 2, 0) / rets.length);
+}
+
 /** A quantity rounded down to QTY_DECIMALS, as the decimal string an order takes. */
 function floorQty(qty) {
   const scale = 10 ** QTY_DECIMALS;
@@ -254,6 +270,18 @@ async function step(state) {
     }
   }
 
+  // Drawdown halt: track peak equity; past the limit, only exits may trade.
+  state.peakEquity = Math.max(state.peakEquity, equity);
+  const drawdownHalt = equity <= state.peakEquity * (1 - state.maxDrawdownFrac);
+  if (drawdownHalt && !state.drawdownHaltLogged) {
+    state.drawdownHaltLogged = true;
+    console.warn(
+      `[${new Date().toISOString()}] drawdown halt: equity ${equity.toFixed(2)} is ` +
+        `${(((state.peakEquity - equity) / state.peakEquity) * 100).toFixed(2)}% below peak ` +
+        `${state.peakEquity.toFixed(2)}; buys disabled, exits still active`,
+    );
+  }
+
   const now = Date.now();
   for (const symbol of symbols) {
     const price = priceBySymbol.get(symbol);
@@ -311,13 +339,18 @@ async function step(state) {
     if (!globalPacingOk) continue;
     // Buys respect the per-symbol cooldown; exits (stop / downtrend) do not wait it out.
     if (deltaNotional > 0 && !cooledDown) continue;
+    if (deltaNotional > 0 && drawdownHalt) continue;
 
     state.seq += 1;
     const clientOrderId = `mf1.${state.commit8}.${state.seq}`;
     let orderRequest;
     if (deltaNotional > 0) {
-      // Ladder in: one tranche at a time, and never past the total-exposure cap.
-      const trancheCap = equity * state.maxPosFrac * state.trancheFrac;
+      // Ladder in: one tranche at a time, scaled down as volatility rises, skipped in
+      // extreme volatility, and never past the total-exposure cap.
+      const vol = computeVolatility(hist);
+      if (vol > state.volSkip) continue;
+      const volScale = vol > 0 ? Math.min(1, Math.max(0.25, 0.0015 / vol)) : 1;
+      const trancheCap = equity * state.maxPosFrac * state.trancheFrac * volScale;
       const totalRoom = equity * state.maxTotalFrac - totalExposure;
       const buyNotional = Math.min(deltaNotional, trancheCap, totalRoom);
       if (buyNotional < equity * MIN_DELTA_FRAC) continue;
@@ -408,6 +441,10 @@ async function main() {
     minOrderIntervalSec: envNumber('MIN_ORDER_INTERVAL_SEC', 120, 0, 3_600),
     stopLossFrac: envNumber('STOP_LOSS_FRAC', 0.04, 0.005, 0.25),
     trailingStopFrac: envNumber('TRAILING_STOP_FRAC', 0.03, 0.005, 0.25),
+    maxDrawdownFrac: envNumber('MAX_DRAWDOWN_FRAC', 0.06, 0.01, 0.5),
+    volSkip: envNumber('VOL_SKIP', 0.003, 0.0005, 0.05),
+    peakEquity: 0,
+    drawdownHaltLogged: false,
     usePublicPrices,
     priceFeedUrl,
     referencePrices,
