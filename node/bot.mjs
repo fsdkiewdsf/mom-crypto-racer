@@ -438,7 +438,8 @@ async function main() {
     maxTotalFrac: envNumber('MAX_TOTAL_FRAC', 0.3, 0.05, 0.45),
     trancheFrac: envNumber('TRANCHE_FRAC', 0.34, 0.1, 1),
     orderCooldownSec: envNumber('ORDER_COOLDOWN_SEC', 600, 0, 86_400),
-    minOrderIntervalSec: envNumber('MIN_ORDER_INTERVAL_SEC', 120, 0, 3_600),
+    // Floor of 30s: pacing can be widened but never configured away to zero.
+    minOrderIntervalSec: envNumber('MIN_ORDER_INTERVAL_SEC', 120, 30, 3_600),
     stopLossFrac: envNumber('STOP_LOSS_FRAC', 0.04, 0.005, 0.25),
     trailingStopFrac: envNumber('TRAILING_STOP_FRAC', 0.03, 0.005, 0.25),
     maxDrawdownFrac: envNumber('MAX_DRAWDOWN_FRAC', 0.06, 0.01, 0.5),
@@ -457,7 +458,7 @@ async function main() {
     lastAnyOrderAt: 0,
   };
   console.log(
-    `Starting mom-crypto-racer (asset_class=${ASSET_CLASS}, tif=${TIME_IN_FORCE}, symbols=${symbols.join(',')}, ` +
+    `[${new Date().toISOString()}] Starting mom-crypto-racer (asset_class=${ASSET_CLASS}, tif=${TIME_IN_FORCE}, symbols=${symbols.join(',')}, ` +
       `commit8=${commit8}, maxPosFrac=${state.maxPosFrac}, maxTotalFrac=${state.maxTotalFrac}, ` +
       `trancheFrac=${state.trancheFrac}, cooldownSec=${state.orderCooldownSec}, dryRun=${dryRun})`,
   );
