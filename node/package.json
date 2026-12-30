@@ -1,0 +1,12 @@
+{
+  "name": "mom-crypto-racer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "bind": "node bind.mjs",
+    "bot": "node bot.mjs",
+    "dry-run": "DRY_RUN=1 node bot.mjs"
+  }
+}
